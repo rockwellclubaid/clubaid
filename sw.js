@@ -4,7 +4,7 @@
 // • fonts, icons and Club Feed pictures are kept on the phone, so they appear instantly the next time
 // • phone notifications for new Club Feed posts (the message itself is asked from Club AID when it arrives)
 // Questions, accounts and the Club Feed text always go live to Club AID's server (never saved here).
-const CACHE = "clubaid-v200", PICS = "clubaid-pics-v1", FONTS = "clubaid-fonts-v1";
+const CACHE = "clubaid-v201", PICS = "clubaid-pics-v1", FONTS = "clubaid-fonts-v1";
 const BRIDGE = new URL(self.location.href).searchParams.get("b") || "";
 const FILES = ["./", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png", "./icons/favicon-32.png", "./icons/badge-96.png"];
 const KEEP = [CACHE, PICS, FONTS], PIC_MAX = 120;
@@ -21,26 +21,34 @@ function trim(name, max) { return caches.open(name).then(function (c) { return c
 // the background and saved. If it's a newer build, the open page is told ("A new version is ready" → Refresh) and every later open
 // uses it. First visit (nothing saved yet) or a saved copy older than 7 days: straight from the network, as before.
 function verOf(t) { const m = String(t || "").match(/WEB_VERSION\s*=\s*"(v[\d.]+-\d{4})"/) || String(t || "").match(/"(v\d\d\.\d\d\.\d\d-\d{4})"/); return m ? m[1] : ""; }
+// (v26.12.26 night) the saved copy goes to the phone untouched. Before, it was copied and read in full (1.8 MB) at the same moment, so the phone had to wait for
+// this script before it could draw: with nothing to draw, iOS shows its own empty screen (black in dark mode). The check for a newer version now starts a moment later.
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function fresh(req, had) {
+  const key = "./";
+  return fetch(req, { cache: "no-cache" }).then(function (res) {
+    if (!res || !res.ok) return res;
+    return res.clone().text().then(function (t) {
+      const nv = verOf(t);
+      return caches.open(CACHE).then(function (c) {
+        return (had ? c.match(key).then(function (o) { return o ? o.headers.get("X-Ver") || o.text().then(verOf) : ""; }) : Promise.resolve("")).then(function (ov) {
+          return c.put(key, new Response(t, { headers: { "Content-Type": "text/html; charset=utf-8", "X-Saved-At": String(Date.now()), "X-Ver": nv } })).then(function () {
+            if (had && nv && ov && nv !== ov) return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) { list.forEach(function (w) { w.postMessage({ updateReady: nv }); }); });
+          });
+        });
+      });
+    }).then(function () { return res; });
+  });
+}
 function page(e) {
   const key = "./";
-  return caches.open(CACHE).then(function (c) {
-    return c.match(key).then(function (saved) {
-      const savedText = saved ? saved.clone().text() : Promise.resolve("");     // read before the saved copy is handed to the page
-      const net = fetch(e.request, { cache: "no-cache" }).then(function (res) {
-        if (!res || !res.ok) return res;
-        const copy = res.clone();
-        e.waitUntil(Promise.all([copy.text(), savedText]).then(function (tx) {
-          const nv = verOf(tx[0]), ov = verOf(tx[1]);
-          return c.put(key, new Response(tx[0], { headers: { "Content-Type": "text/html; charset=utf-8", "X-Saved-At": String(Date.now()) } })).then(function () {
-            if (saved && nv && ov && nv !== ov) return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) { list.forEach(function (w) { w.postMessage({ updateReady: nv }); }); });
-          });
-        }));
-        return res;
-      });
-      const at = saved ? Number(saved.headers.get("X-Saved-At")) || Date.parse(saved.headers.get("Date") || "") || Date.now() : 0, age = saved ? Date.now() - at : Infinity;
-      if (saved && age < 7 * 864e5) { e.waitUntil(net.catch(function () {})); return saved; }
-      return net.then(function (r) { return r && r.ok ? r : (saved || r); }).catch(function () { return saved || Response.error(); });
-    });
+  return caches.open(CACHE).then(function (c) { return c.match(key); }).then(function (saved) {
+    const at = saved ? Number(saved.headers.get("X-Saved-At")) || Date.parse(saved.headers.get("Date") || "") || Date.now() : 0, age = saved ? Date.now() - at : Infinity;
+    if (saved && age < 7 * 864e5) { e.waitUntil(wait(1500).then(function () { return fresh(e.request.url, true); }).catch(function () {})); return saved; }
+    return fetch(e.request, { cache: "no-cache" }).then(function (res) {
+      if (res && res.ok) { const copy = res.clone(); e.waitUntil(copy.text().then(function (t) { return caches.open(CACHE).then(function (c) { return c.put(key, new Response(t, { headers: { "Content-Type": "text/html; charset=utf-8", "X-Saved-At": String(Date.now()), "X-Ver": verOf(t) } })); }); }).catch(function () {})); return res; }
+      return saved || res;
+    }).catch(function () { return saved || Response.error(); });
   });
 }
 // saved copy at once, refreshed quietly in the background (icons, manifest, font styles, feed pictures)
